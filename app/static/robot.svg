@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="212" height="176" viewBox="0 0 212 176" fill="none">
+ <defs>
+  <linearGradient id="shell" x2=".42" y2="1">
+   <stop stop-color="#fff"/><stop offset=".45" stop-color="#fff0f2"/><stop offset=".79" stop-color="#efc6d1"/><stop offset="1" stop-color="#b16a86"/>
+  </linearGradient>
+  <linearGradient id="wine" x2=".55" y2="1"><stop stop-color="#ff96ac"/><stop offset=".36" stop-color="#dc4169"/><stop offset="1" stop-color="#730e38"/></linearGradient>
+  <linearGradient id="glass" x2=".3" y2="1"><stop stop-color="#563546"/><stop offset=".54" stop-color="#221622"/><stop offset="1" stop-color="#362038"/></linearGradient>
+  <radialGradient id="shadow"><stop stop-color="#090410" stop-opacity=".7"/><stop offset="1" stop-color="#090410" stop-opacity="0"/></radialGradient>
+  <radialGradient id="shine"><stop stop-color="#ff7397" stop-opacity=".34"/><stop offset="1" stop-color="#f65998" stop-opacity="0"/></radialGradient>
+  <path id="star" d="M0-12Q1-1 10 0 1 1 0 12-1 1-10 0-1-1 0-12"/>
+ </defs>
+ <ellipse cx="105" cy="163" rx="61" ry="9" fill="url(#shadow)"/>
+ <g fill="#ff92a5"><use href="#star" x="28" y="65"/><use href="#star" x="178" y="37"/><use href="#star" transform="translate(158 137) scale(.6)"/></g>
+ <g fill="#ffd9be"><use href="#star" transform="translate(51 33) scale(.55)"/><circle cx="32" cy="133" r="2.5"/><circle cx="193" cy="67" r="2"/></g>
+ <g transform="rotate(-8 102 90)">
+  <rect x="67" y="106" width="70" height="46" rx="22" fill="url(#shell)"/>
+  <path d="M65 118q-20-5-22 13 1 13 17 6 13-10 5-19" fill="url(#shell)"/>
+  <path d="M56 118q5-3 9-1 9 9-5 20l-5 1q8-9 1-20" fill="url(#wine)"/>
+  <path d="M135 117q10 10 24-5" stroke="#cb8898" stroke-width="12" stroke-linecap="round"/>
+  <rect x="147" y="92" width="25" height="33" rx="12" transform="rotate(25 159 108)" fill="url(#wine)"/>
+  <path d="M151 108q-7-14-1-15 3-2 6 5l4-12q3-6 7 0l-3 13q9-14 12-10 3 3-6 15 12-9 13-4 0 5-14 15-12 5-18-7" fill="url(#shell)"/>
+  <path d="M182 86q6 2 7 10m-6-17q13 4 13 16" stroke="#ff9fb7" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M102 46V25" stroke="#dad2dc" stroke-width="6"/>
+  <circle cx="102" cy="22" r="9" fill="url(#wine)"/><ellipse cx="100" cy="18" rx="4" ry="2" fill="#ffddd7"/>
+  <rect x="37" y="62" width="130" height="31" rx="13" fill="url(#wine)"/>
+  <rect x="47" y="36" width="110" height="83" rx="36" fill="url(#shell)"/>
+  <path d="M64 50q7-9 32-9" stroke="white" stroke-width="4" stroke-linecap="round"/>
+  <rect x="57" y="49" width="90" height="58" rx="26" fill="#ad6b84"/>
+  <rect x="57" y="52" width="90" height="55" rx="25" fill="url(#glass)"/>
+  <path d="M65 73q3-15 24-15h20" stroke="#8b6a7e" stroke-width="3" stroke-linecap="round" opacity=".62"/>
+  <g fill="url(#shine)"><circle cx="81" cy="79" r="21"/><circle cx="123" cy="79" r="21"/></g>
+  <g fill="#ff93af"><rect x="76" y="70" width="10" height="17" rx="5"/><rect x="118" y="70" width="10" height="17" rx="5"/></g>
+  <path d="M95 87q6 9 14 0" stroke="#fff1f1" stroke-width="3.5" stroke-linecap="round"/>
+  <g fill="#ed6286" opacity=".55"><ellipse cx="73" cy="90" rx="6" ry="2.6"/><ellipse cx="131" cy="90" rx="6" ry="2.6"/></g>
+  <circle cx="102" cy="135" r="11" fill="url(#wine)"/>
+  <path d="m95 134 13-5-3 12-6-4 6-5-7 4z" fill="white"/>
+ </g>
+</svg>

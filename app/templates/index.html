@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#17151b">
+<link rel="icon" href="/static/robot.svg">
+<title>Bot Me · Личный помощник</title>
+<link rel="stylesheet" href="/static/panel.css">
+<script defer src="/static/panel.js"></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+{% include "icons.html" %}
+</svg>
+{% macro icon(n) %}<svg class="icon" aria-hidden="true"><use href="#icon-{{n}}"/></svg>{% endmacro %}
+{% macro brand() %}<div class="brand"><span class="logo">{{icon('send')}}</span>Bot Me</div>{% endmacro %}
+{% macro memory_options() %}
+{% for limit,title in [(0,'Без памяти'), (6,'6 реплик'), (12,'12 реплик'), (24,'24 реплики'), (100,'100 реплик')] %}<option value="{{limit}}">{{title}}</option>{% endfor %}
+{% endmacro %}
+{% macro toggle(id, symbol, title, detail) %}
+<label class="choice" for="{{id}}">{{icon(symbol)}}<span><b>{{title}}</b><small>{{detail}}</small></span><input id="{{id}}" type="checkbox" role="switch"></label>
+{% endmacro %}
+<div id="gate" hidden>
+<form id="unlock" class="card">
+{{brand()}}<h2>Вход в панель</h2>
+<p>Откройте <b>Start.cmd</b> в папке проекта для автоматического входа или вставьте локальный ключ.</p>
+<label>Ключ панели<input id="key" type="password" required autocomplete="off"></label>
+<button class="primary">Войти</button>
+</form>
+</div>
+<div id="shell" hidden>
+<aside>
+{{brand()}}
+<nav aria-label="Разделы панели">{% for key,label,symbol in nav %}<button data-page="{{key}}">{{icon(symbol)}}<span>{{label}}</span>{% if key=="chats" %}<small id="chat-count" hidden></small>{% endif %}</button>{% endfor %}</nav>
+<div class="side-bottom">
+<div class="model"><div>{{icon('chip')}}<b id="model"></b></div><span><i id="model-dot"></i><span id="model-status"></span></span><button class="link" id="retry" hidden>Повторить загрузку</button></div>
+<button class="muted-btn" id="lock" aria-label="Заблокировать панель">{{icon('lock')}} Заблокировать</button>
+</div>
+</aside>
+<main>
+<header><div><h1 id="heading"></h1><button class="connection link" data-open="account"><i id="telegram-dot"></i><span id="telegram-status">Telegram</span></button></div>
+<button id="active" role="switch" aria-checked="false" aria-label="Автоответы"><span id="active-label">На паузе</span><span class="switch"></span></button></header>
+<div class="banner" id="connect-banner"><div class="plane">{{icon('send')}}</div><div><b id="connect-title">Подключите профиль Telegram</b><p>Пока можно настроить стиль и проверить ответы локально.</p></div><button data-open="account">Подключить</button></div>
+{% include "settings.html" %}
+<section id="account" hidden>
+<div class="card stack narrow">
+<div class="title">{{icon('link')}}<h2>Привязка к профилю</h2></div>
+<p>Bot Me использует Telegram Bot API и отвечает от вашего имени в доступных личных чатах.</p>
+<div class="step"><b>1</b><div><h3>Создайте бота</h3><p>Откройте <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">@BotFather</a>, создайте отдельного бота через /newbot и включите Secretary Mode (Business Mode). Скопируйте токен.</p>
+<form id="attach" class="inline"><input id="token" required type="password" autocomplete="off" placeholder="Токен BotFather" aria-label="Токен BotFather"><button class="primary">Подключить</button></form><p id="botname"></p></div></div>
+<div class="step"><b>2</b><div><h3>Подтвердите владельца</h3><p id="owner-info">Откройте одноразовую ссылку под своим аккаунтом и нажмите «Запустить». Не пересылайте ссылку.</p><a id="verify" class="button primary" target="_blank" rel="noreferrer" hidden>Подтвердить в Telegram</a></div></div>
+<div class="step"><b>3</b><div><h3>Разрешите ответы</h3><p>В Telegram откройте «Настройки → Автоматизация чатов». Подключите бота, разрешите ответы и выберите чаты. Автоответы включатся по сохранённым правилам. Ручная пауза сохраняется после перезапуска. Если подключили профиль до шага 2, переподключите его.</p><p id="connected"></p></div></div>
+<p>Токен и настройки зашифрованы на этом компьютере. <a href="https://telegram.org/tos/bot-developers" target="_blank" rel="noreferrer">Условия Telegram</a></p>
+<button id="detach" class="danger" hidden>Отключить и удалить локальные данные бота</button>
+</div>
+</section>
+<section id="chats" hidden>
+<div class="card stack" id="no-chats"><h2>Здесь появятся личные чаты</h2><p>После привязки дождитесь нового сообщения из доступного чата. Telegram не передаёт боту список старых диалогов. Здесь можно будет выбрать режим, промпт и память отдельно для каждого человека.</p><button data-open="account">Проверить подключение</button></div>
+<div id="chat-grid" class="grid">
+<div class="card stack"><input id="search" type="search" aria-label="Поиск" placeholder="Поиск по имени или @username"><div id="list"></div></div>
+<form id="rule" class="card stack">
+<div><h2 id="contact"></h2><p id="last"></p></div>
+<label>Автоответы<select id="mode"><option value="inherit">По общему правилу</option><option value="off">Никогда не отвечать</option><option value="ai">Qwen</option><option value="template">Шаблон</option></select></label>
+<label>Дополнение к общему промпту<textarea id="personal" maxlength="900" rows="4" placeholder="Например, общайся по-дружески, без эмодзи"></textarea></label>
+<div id="memory-controls" class="stack">
+<label>Сколько реплик помнить<select id="memory">{{memory_options()}}</select></label>
+<p>Считаются реплики обеих сторон за последние 7 дней. Из длинных диалогов Qwen получает свежие и подходящие по теме сообщения. Команда /stop отключает ответы и очищает память.</p>
+<label class="check" id="consent-row" hidden><input type="checkbox" id="consent">Собеседник согласился на сохранение выбранного количества реплик.</label>
+<p id="consent-help">Qwen отвечает сразу, используя только текущее сообщение. Переписка не сохраняется.</p>
+<p id="automatic-memory" hidden>Лимит задан при появлении чата. Чтобы удалить историю и отключить её хранение, выберите «Без памяти» и сохраните правило.</p>
+</div>
+<button class="primary">Сохранить правило</button><button id="clear" type="button">Очистить память</button><button id="write-peer" type="button">Написать сообщение</button>
+<div class="stack private-command"><h3>Вызов через личку бота</h3>
+<p id="command-info"></p>
+<div class="inline"><button type="button" id="copy-ask">{{icon("copy")}} /ask</button><button type="button" id="copy-ai">{{icon("copy")}} /ai</button><a id="bot-chat" class="button" target="_blank" rel="noreferrer">Открыть бота</a></div></div>
+</form></div>
+</section>
+<section id="write" hidden>
+<div class="card narrow stack"><div class="title">{{icon('pen')}}<h2>Новое сообщение</h2></div>
+<label>Получатель<select id="recipient"></select></label><input id="username" aria-label="Имя пользователя" placeholder="@username для открытия чата">
+<form id="draft" class="stack"><label>Задание для Qwen<textarea id="task" maxlength="1600" rows="3" required placeholder="Напомни о встрече в пятницу в 15 часов"></textarea></label><button>{{icon('spark')}} Подготовить текст</button></form>
+<label>Текст сообщения<textarea id="out" rows="5" maxlength="4000"></textarea></label>
+<p id="window"></p>
+<div class="inline"><button id="copy">Скопировать</button><button id="open-chat">Открыть чат</button><button id="send" class="primary">{{icon('send')}} Отправить</button></div></div>
+</section>
+<section id="log" hidden><div class="card narrow stack"><h2>События текущего запуска</h2><p>Без имён, текстов сообщений и токенов. Журнал очищается при перезапуске.</p><div id="events"></div></div></section>
+</main></div>
+<div id="toast" role="status" hidden></div>
+</body></html>
