@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bot Me · Telegram"
+  short_description: "Личные чаты, вход и правила автоответов"
+  default_prompt: "Примени $bot-me-telegram для доработки правил личных сообщений и проверок Bot Me."

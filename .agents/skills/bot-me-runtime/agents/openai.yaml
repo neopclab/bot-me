@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bot Me · Docker и Qwen"
+  short_description: "Запуск панели, проверка Ollama и GPU"
+  default_prompt: "Примени $bot-me-runtime для проверки локального запуска Bot Me и работы Qwen на видеокарте."
