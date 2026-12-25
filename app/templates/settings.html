@@ -2,7 +2,7 @@
 <form id="config" class="card">
 <div class="row">
   <div class="title">{{icon('sliders')}}<h2>Правила ответов</h2></div>
-  <button class="link" id="mobile-preview" type="button">К тесту {{icon('chevron')}}</button>
+  <button class="link" id="mobile-api" type="button">К API {{icon('chevron')}}</button>
 </div>
 <div>
   <label for="default">Режим для личных чатов</label>
@@ -15,7 +15,7 @@
     <select id="new_chat_memory">{{memory_options()}}</select>
   </div>
   <div><label for="delay">Задержка ответа</label><div class="seconds"><input id="delay" type="number" min="0" max="60" required><span>сек.</span></div></div>
-  <p class="help" id="retention-note">История хранится до 7 дней. Нужно согласие собеседника.</p>
+  <p class="help" id="retention-note">История хранится до 7 дней с согласия собеседника. Долговременная память включается отдельно в разделе «Личные чаты».</p>
 </div>
 <div>
   <div class="row"><label for="prompt">Общий промпт</label><small id="count"></small></div>
@@ -29,42 +29,69 @@
   {{toggle("thinking","spark","Размышление Qwen","Больше времени на сложные вопросы")}}
   {{toggle("owner_commands","command","Команды владельца","Вызов Qwen через /ask и /ai")}}
   <button class="link" type="button" id="command-help">Как использовать команды {{icon('chevron')}}</button>
+  <div id="search-row">
+    <label class="choice" for="web_search">
+      {{icon("globe")}}
+      <span><b id="search-title">Веб-поиск · SearXNG</b>
+        <small><i id="search-dot" aria-hidden="true"></i><span id="search-status" role="status"></span></small>
+      </span>
+      <input id="web_search" type="checkbox" role="switch" aria-labelledby="search-title" aria-describedby="search-status search-help search-pending">
+    </label>
+    <p class="help" id="search-help">Qwen ищет свежие данные и выполняет просьбы «Найди в интернете…», в том числе через /ai. Поисковики получают короткий запрос без переписки и данных чата. Без поиска Qwen отвечает локально.</p>
+    <p class="help" id="search-pending" hidden>Изменение вступит в силу после сохранения.</p>
+  </div>
 </div>
 <button class="primary save">{{icon('tick')}} Сохранить настройки</button>
 </form>
-<div class="card test" id="preview">
-  <div class="row test-head">
-    <span class="avatar">{{icon('robot')}}<i id="test-dot"></i></span>
-    <div><h2>Тестовый диалог</h2><small id="test-status"></small></div>
-    <button class="square" id="reset" aria-label="Очистить тест" title="Очистить тест">{{icon('reset')}}</button>
+<form class="card stack" id="model-config" autocomplete="off">
+  <div class="title">{{icon('chip')}}<h2>Подключение API</h2></div>
+  <div class="api-summary">
+    <div>
+      <small id="api-running"></small>
+      <h3 id="api-title"></h3>
+      <p><i id="api-dot"></i><span id="api-status"></span></p>
+    </div>
+    <img src="/static/robot.svg" alt="" width="126" height="104">
   </div>
-  <div id="transcript" aria-live="polite">
-    <div id="empty">
-      <img src="/static/robot.svg" alt="" width="174" height="144">
-      <h3>Как ответит Qwen?</h3>
-      <p>Напиши сообщение или выбери пример</p>
-      <button class="sample">Привет! Есть минутка?</button>
-      <button class="sample">Давай встретимся завтра?</button>
-      <button class="sample">/ask Уточни время встречи</button>
+  <label>Сервер модели
+    <select id="api-provider">
+      <option value="jan">Jan · локальный API</option>
+      <option value="ollama">Ollama · внутри Docker</option>
+    </select>
+  </label>
+  <div id="api-jan" class="stack">
+    <div>
+      <label for="api-url">Адрес API</label>
+      <input id="api-url" type="url" maxlength="256" spellcheck="false" placeholder="http://127.0.0.1:1337/v1" aria-describedby="api-hint">
+      <p class="help" id="api-hint">Укажи IP и порт Jan. Для этого компьютера подойдёт 127.0.0.1.</p>
+    </div>
+    <div>
+      <label for="api-key">Ключ API</label>
+      <input id="api-key" type="password" maxlength="512" autocomplete="new-password" placeholder="Если сервер требует ключ">
+      <label id="remove-key-row" class="check" hidden><input type="checkbox" id="remove-key"> Удалить сохранённый ключ</label>
     </div>
   </div>
-  <div class="test-bottom">
-    <div class="local">{{icon('lock')}} Без отправки в Telegram</div>
-    <form id="simulate" class="composer">
-      <textarea id="question" rows="1" required maxlength="1600" aria-label="Тестовое сообщение" placeholder="Напиши сообщение…"></textarea>
-      <button aria-label="Проверить ответ" class="primary square">{{icon('send')}}</button>
-    </form>
+  <div>
+    <div class="row">
+      <label for="api-model">Модель</label>
+      <button class="link" type="button" id="load-models">{{icon('reset')}} Загрузить список</button>
+    </div>
+    <select id="api-model" required aria-describedby="api-model-id"></select>
+    <p class="help" id="api-model-id"></p>
   </div>
-</div>
+  <p id="api-feedback" role="status" hidden></p>
+  <p class="api-privacy">{{icon('lock')}}<span>Ключ хранится зашифрованным на этом компьютере. Выбранный сервер получит сообщения для генерации ответов.</span></p>
+  <button id="save-api" class="primary">{{icon('link')}} Подключить и сохранить</button>
+</form>
 </section>
 <dialog id="commands" aria-labelledby="commands-title">
   <div class="stack">
     <div class="row"><h2 id="commands-title">Команды владельца</h2><button class="square" id="close-help" aria-label="Закрыть">{{icon('close')}}</button></div>
     <p>В личном диалоге команду видит собеседник. Qwen отправит отдельную реплику от твоего имени. Только ты можешь вызвать её.</p>
     <div class="example"><b>Задать вопрос собеседнику</b><code>/ask Уточни время встречи</code></div>
-    <div class="example"><b>Ответить на вопрос в этом чате</b><code>/ai Сколько минут в двух часах?</code></div>
+    <div class="example"><b>После /ai напиши вопрос для Qwen</b><code>/ai Сколько минут в двух часах?</code></div>
+    <p>Чтобы ответить на последнее текстовое сообщение собеседника, нажми на нём «Ответить» и отправь только <b>/ai</b>.</p>
     <p>Чтобы задание осталось между тобой и ботом, открой «Личные чаты», выбери чат и скопируй команду с его номером. Допиши задание и отправь в личку своего бота.</p>
-    <small>Нужны включённые автоответы и команды, режим Qwen и входящее от собеседника за последние 24 часа. В тестовом диалоге команды без номера работают локально.</small>
-    <button id="try-command" class="primary">Попробовать в тестовом диалоге</button>
+    <small>Для команд включи автоответы и команды владельца, выбери режим Qwen. Каждое новое сообщение собеседника автоматически открывает окно для команд на 24 часа. Подтверждать автоответы не нужно.</small>
   </div>
 </dialog>

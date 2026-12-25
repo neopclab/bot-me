@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Literal
 
 from cryptography.fernet import Fernet
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
-MemoryLimit = Literal[0, 6, 12, 24, 100]
+from .memory import FACT_SECONDS, HISTORY_SECONDS, MAX_FACTS, Fact, MemoryLimit, update_facts
 
 
 PREVIOUS_PROMPT = "Отвечай от моего лица на русском языке. Пиши естественно, вежливо и кратко. Если мало данных, задай один уточняющий вопрос. Не выдумывай факты и договорённости."
@@ -58,11 +58,12 @@ class Settings(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     prompt: str = Field(default=DEFAULT_PROMPT, min_length=1, max_length=1800)
     default: Literal["off", "template", "ai"] = "ai"
-    new_chat_memory: MemoryLimit = 100
+    new_chat_memory: MemoryLimit = 1000
     template: str = Field(default="Привет! Сейчас занят, отвечу чуть позже.", min_length=1, max_length=1800)
     delay: int = Field(default=0, ge=0, le=60)
     thinking: bool = True
     owner_commands: bool = True
+    web_search: bool = False
 
 
 class Rule(BaseModel):
@@ -71,11 +72,18 @@ class Rule(BaseModel):
     prompt: str = Field(default="", max_length=900)
     memory: MemoryLimit = 0
     consent: bool = False
+    long_term: bool = False
+    # Owner preferences, independent of whether the peer has already opted in.
+    notes_enabled: bool = True
+    auto_consent: bool = True
 
     @model_validator(mode="after")
     def check_access(self):
-        if self.mode != "ai" and (self.memory or self.consent):
+        inherited_grant = self.mode == "inherit" and self.long_term
+        if self.mode != "ai" and not inherited_grant and (self.memory or self.consent):
             raise ValueError("Память доступна только в режиме Qwen")
+        if self.long_term and not (self.memory and self.notes_enabled):
+            raise ValueError("Для заметок нужно включить память чата")
         if self.memory and not self.consent:
             raise ValueError("Для памяти нужно согласие")
         return self
@@ -92,7 +100,14 @@ class Chat(BaseModel):
     rule: Rule = Field(default_factory=Rule)
     # Owner's retention policy at first contact. No consent is asserted for the peer.
     automatic_memory: MemoryLimit = 0
+    consent_message: int | None = None
     history: list[dict] = Field(default_factory=list)
+    facts: list[Fact] = Field(default_factory=list)
+    _memory_revision: int = PrivateAttr(default=0)
+
+    @property
+    def memory_revision(self):
+        return self._memory_revision
 
     @property
     def memory_limit(self):
@@ -104,13 +119,56 @@ class Chat(BaseModel):
         if self.rule.mode != "inherit":
             self.automatic_memory = 0
         limit = self.memory_limit
-        cutoff = time.time() - 7 * 86400
-        self.history = [m for m in self.history if m["ts"] >= cutoff][-limit:] if limit else []
+        now = time.time()
+        self.history = [m for m in self.history if m["ts"] >= now - HISTORY_SECONDS][-limit:] if limit else []
+        if limit and self.rule.long_term:
+            self.facts = [f for f in self.facts if f.ts >= now - FACT_SECONDS][-MAX_FACTS:]
+        else:
+            self.facts.clear()
+            self.consent_message = None
+
+    def accept_consent(self, mid, limit):
+        rule = self.rule
+        if (not limit or limit != self.memory_limit or rule.long_term
+                or not rule.notes_enabled or not rule.auto_consent):
+            return
+        self.rule = Rule(**{**rule.model_dump(), "memory": limit, "consent": True, "long_term": True})
+        self.consent_message = mid
 
     def remember(self, mid, role, body):
-        if self.memory_limit and not any(m["id"] == mid for m in self.history):
-            self.history.append(dict(id=mid, role=role, content=body[:1200], ts=int(time.time())))
-            self.trim()
+        if not self.memory_limit or any(m["id"] == mid for m in self.history):
+            return
+        now = int(time.time())
+        self.history.append(dict(id=mid, role=role, content=body[:1200], ts=now))
+        if role == "user" and self.rule.long_term:
+            self.facts = update_facts(self.facts, mid, body, now)
+        self.trim()
+
+    def forget_sources(self, ids):
+        self._memory_revision += 1
+        if self.consent_message is not None and self.consent_message in ids:
+            self.rule = Rule(mode=self.rule.mode, prompt=self.rule.prompt, notes_enabled=False,
+                             auto_consent=self.rule.auto_consent)
+            self.automatic_memory = 0
+            self.consent_message = None
+            self.clear_memory()
+            return
+        self.history = [m for m in self.history if m["id"] not in ids]
+        self.facts = [f for f in self.facts if f.source not in ids]
+
+    def forget_fact(self, fact_id):
+        fact = next((f for f in self.facts if f.id == fact_id), None)
+        if not fact:
+            return False
+        self._memory_revision += 1
+        self.facts.remove(fact)
+        self.history = [m for m in self.history if m["id"] != fact.source]
+        return True
+
+    def clear_memory(self):
+        self._memory_revision += 1
+        self.history.clear()
+        self.facts.clear()
 
 
 class Store:
@@ -164,7 +222,7 @@ class Store:
 
     def forget_account(self):
         with self.db:
-            self.db.execute("DELETE FROM vault WHERE k != 'settings'")
+            self.db.execute("DELETE FROM vault WHERE k NOT IN ('settings', 'model_api')")
         self.chats.clear()
 
     def save(self, chat):
@@ -173,12 +231,15 @@ class Store:
         self.put("chat." + key, chat.model_dump())
         self.chats[chat.peer] = chat
 
+    def prune(self, chat):
+        before = len(chat.history), len(chat.facts)
+        chat.trim()
+        if before != (len(chat.history), len(chat.facts)):
+            self.save(chat)
+
     def expire(self):
         for chat in list(self.chats.values()):
-            count = len(chat.history)
-            chat.trim()
-            if count != len(chat.history):
-                self.save(chat)
+            self.prune(chat)
 
     def mode(self, chat):
         return self.settings.default if chat.rule.mode == "inherit" else chat.rule.mode

@@ -7,6 +7,7 @@ import pytest_asyncio
 from pydantic import ValidationError
 
 from app.llm import Problem, conversation
+from app.memory import consent_request, consent_text
 from app.store import Store, Rule, Settings, Chat, DEFAULT_PROMPT, PREVIOUS_PROMPT, PROMPT_V2, PROMPT_V3
 from app.telegram import Telegram
 
@@ -174,7 +175,7 @@ async def test_new_dialog_immediately_uses_qwen_and_respects_stop(tg):
     await asyncio.wait_for(flush(tg), timeout=1)
     chat = tg.store.chats[200]
     assert tg.store.mode(chat) == "ai"
-    assert not chat.rule.consent and chat.memory_limit == 100
+    assert not chat.rule.consent and chat.memory_limit == 1000
     assert tg.model.generate.await_count == 1
     tg.call.assert_awaited_once()
     assert tg.call.call_args.kwargs["text"] == tg.model.generate.return_value
@@ -223,7 +224,7 @@ async def test_immediate_followup_with_automatic_memory(tg):
     tg.receive(message(15, peer=600))
     await flush(tg)
     assert not tg.store.chats[600].history
-    assert tg.store.chats[200].memory_limit == 100
+    assert tg.store.chats[200].memory_limit == 1000
     assert not tg.store.chats[200].rule.consent
 
 
@@ -237,7 +238,7 @@ def test_new_chat_memory_does_not_reenable_old_rules(tmp_path):
     db.db.close()
     db = Store(*paths)
     assert db.chats[1].memory_limit == 0
-    assert db.chats[2].memory_limit == 100 and len(db.chats[2].history) == 1
+    assert db.chats[2].memory_limit == 1000 and len(db.chats[2].history) == 1
     db.chats[2].rule = Rule(mode="ai", memory=0)
     db.save(db.chats[2])
     assert not db.chats[2].history and db.chats[2].automatic_memory == 0
@@ -251,6 +252,73 @@ async def test_first_message_with_consent_gets_only_answer(tg):
     await flush(tg)
     tg.call.assert_awaited_once()
     assert tg.call.call_args.kwargs["text"] == tg.model.generate.return_value
+
+
+@pytest.mark.asyncio
+async def test_restart_accepts_fresh_unseen_message_only_from_active_binding(tg):
+    info = dict(user={"id": 100}, id="abc", is_enabled=True, rights={"can_reply": True})
+    tg.account["active_since"] = time.time() - 300
+    tg.persist()
+    await tg.close()
+    restarted = Telegram(tg.store, tg.model)
+    restarted.call = AsyncMock(return_value={"message_id": 12})
+    try:
+        restarted.connection(info)
+        restarted.online = True
+        recent = message(date=int(time.time()) - 25)
+        restarted.receive(recent)
+        await flush(restarted)
+        restarted.call.assert_awaited_once()
+        restarted.receive(recent)
+        restarted.receive(message(peer=300, date=int(time.time()) - 121))
+        assert not restarted.pending
+        restarted.activate(False)
+        restarted.activate(True)
+        restarted.receive(message(peer=400, date=int(time.time()) - 10))
+        assert not restarted.pending
+        restarted.account["active_since"] -= 300
+        restarted.connection({**info, "rights": {}})
+        restarted.connection(info)
+        restarted.receive(message(peer=500, date=int(time.time()) - 15))
+        assert not restarted.pending
+        restarted.call.assert_awaited_once()
+    finally:
+        await restarted.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory", [0, 1000])
+async def test_corrected_first_question_gets_one_reply_without_consent_prompt(tg, memory):
+    tg.store.settings.new_chat_memory = memory
+    original = message(text="Первая версия")
+    tg.receive(original)
+    first = tg.pending[200]
+    tg.receive({"deleted_business_messages": {**original["business_message"], "message_ids": [5]}})
+    assert tg.pending[200] is first
+    updated = {**original["business_message"], "text": "Исправленная версия"}
+    tg.receive({"edited_business_message": updated})
+    await flush(tg)
+    assert first.cancelled()
+    tg.model.generate.assert_awaited_once()
+    assert "Первая версия" not in str(tg.model.generate.call_args)
+    assert tg.model.generate.call_args.args[0][-1]["content"] == "Исправленная версия"
+    tg.call.assert_awaited_once()
+    assert tg.call.call_args.kwargs["text"] == tg.model.generate.return_value
+    assert not tg.store.chats[200].rule.consent
+    tg.receive({"edited_business_message": {**updated, "text": "Вторая правка"}})
+    assert not tg.pending
+    tg.call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_edit_to_stop_cancels_and_clears(tg):
+    original = message()
+    tg.receive(original)
+    tg.receive({"edited_business_message": {**original["business_message"], "text": "/stop"}})
+    tg.receive(message(12))
+    assert tg.store.mode(tg.store.chats[200]) == "off"
+    assert not tg.pending and not tg.store.chats[200].history
+    tg.call.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -378,3 +446,163 @@ def test_long_memory_uses_matching_older_exchange_and_latest():
     ctx = conversation(DEFAULT_PROMPT, "", history, "Напомни, когда забирать посылку 731?")
     assert ctx[1:3] == history[:2]
     assert ctx[-2] == history[-1] and len(ctx) < len(history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["stop", "delete", "edit"])
+async def test_cleanup_after_short_term_history_expires(tg, action):
+    chat = enable(tg, memory=1000)
+    chat.rule = Rule(mode="ai", memory=1000, consent=True, long_term=True)
+    tg.receive(message(11, text="Меня зовут Лира."))
+    await flush(tg)
+    assert len(chat.facts) == 1
+    for m in chat.history:
+        m["ts"] -= 8 * 86400
+    tg.store.expire()
+    assert not chat.history
+    tg.receive(message(13, text="Как меня зовут?"))
+    await flush(tg)
+    assert "Лира" in str(tg.model.generate.call_args.args[0])
+    tg.receive(message(15, peer=777, text="Как меня зовут?"))
+    await flush(tg)
+    assert "Лира" not in str(tg.model.generate.call_args.args[0])
+    tg.activate(False)
+    if action == "stop":
+        tg.receive(message(16, text="/stop"))
+        assert chat.rule.mode == "off" and not chat.history
+    elif action == "delete":
+        tg.receive({"deleted_business_messages": {**message()["business_message"], "message_ids": [11]}})
+    else:
+        tg.receive({"edited_business_message": message(11, text="Обновлено")["business_message"]})
+    assert not chat.facts
+    assert tg.call.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_clear_while_telegram_send_pending(tg):
+    chat = enable(tg)
+    chat.last = int(time.time())
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def pending(*args, **kwargs):
+        started.set()
+        await finish.wait()
+        return {"message_id": 222}
+
+    tg.call = pending
+    task = asyncio.create_task(tg.send(chat, "Пример"))
+    await started.wait()
+    chat.clear_memory()
+    finish.set()
+    await task
+    assert not chat.history
+
+
+@pytest.mark.asyncio
+async def test_consent_text_persists_per_chat_without_changing_inheritance(tg, tmp_path):
+    tg.receive(message(11, text=consent_text(1000)))
+    chat = tg.store.chats[200]
+    assert chat.rule.mode == "inherit" and chat.memory_limit == chat.rule.memory == 1000
+    assert chat.rule.consent and chat.rule.long_term and chat.consent_message == 11
+    assert not chat.history and not chat.facts and not tg.pending
+    tg.model.generate.assert_not_awaited()
+    tg.call.assert_not_awaited()
+    tg.receive(message(13, text="Меня зовут Лира."))
+    await flush(tg)
+    tg.receive(message(13, peer=201, text="Меня зовут Лира."))
+    await flush(tg)
+    tg.store.configure(Settings(default="off"))
+    restored = Store(tmp_path / "db", tmp_path / "keys")
+    try:
+        first, other = restored.chats[200], restored.chats[201]
+        assert restored.mode(first) == "off" and first.rule.mode == "inherit"
+        assert first.rule.long_term and first.consent_message == 11 and len(first.facts) == 1
+        assert not other.rule.consent and not other.rule.long_term and not other.facts
+    finally:
+        restored.db.close()
+
+
+@pytest.mark.asyncio
+async def test_direct_yes_to_owner_consent_request(tg):
+    chat = tg.store.new_chat(200, "Пример")
+    tg.store.save(chat)
+    request = message(11, text=consent_request(1000), **{"from": {"id": 100}})
+    tg.receive(request)
+    tg.receive(message(12, text="Да", reply_to_message=request["business_message"]))
+    assert chat.rule.long_term and chat.rule.consent and chat.consent_message == 12
+    assert not chat.history and not tg.pending
+    tg.model.generate.assert_not_awaited()
+    tg.call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [
+    None, {"chat": {"id": 201}}, {"from": {"id": 201}}, {"text": consent_request(500)},
+    {"text": "Зайти позже?"}, {"forward_origin": {"type": "user"}},
+    {"entities": [{"type": "blockquote"}]},
+])
+async def test_yes_requires_scoped_owner_request_in_same_chat(tg, override):
+    request = message(10, text=consent_request(1000), **{"from": {"id": 100}})["business_message"]
+    extra = {} if override is None else {"reply_to_message": {**request, **override}}
+    tg.receive(message(11, text="Да", **extra))
+    await flush(tg)
+    chat = tg.store.chats[200]
+    assert not chat.rule.long_term and not chat.rule.consent and chat.consent_message is None
+    if override is None:
+        tg.call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "paused", "old", "mismatch", "quoted", "forwarded", "owner", "no_memory", "off",
+    "template", "notes_disabled", "automatic_disabled",
+])
+async def test_consent_does_not_override_owner_preferences_or_message_guards(tg, case):
+    chat = tg.store.new_chat(200, "Пример")
+    extra = {}
+    if case == "paused":
+        tg.activate(False)
+    elif case == "old":
+        extra["date"] = int(time.time()) - 300
+    elif case == "quoted":
+        extra["entities"] = [{"type": "blockquote"}]
+    elif case == "forwarded":
+        extra["forward_origin"] = {"type": "user"}
+    elif case == "owner":
+        extra["from"] = {"id": 100}
+    elif case == "no_memory":
+        chat.rule = Rule(mode="ai")
+    elif case in ("off", "template"):
+        chat.rule = Rule(mode=case)
+    elif case == "notes_disabled":
+        chat.rule = Rule(notes_enabled=False)
+    elif case == "automatic_disabled":
+        chat.rule = Rule(auto_consent=False)
+    tg.store.save(chat)
+    original = chat.rule.model_dump()
+    tg.receive(message(11, text=consent_text(500 if case == "mismatch" else 1000), **extra))
+    assert chat.rule.model_dump() == original and chat.consent_message is None
+    assert not chat.history and not chat.facts and not tg.pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["stop", "edit", "delete"])
+async def test_consent_source_revocation_clears_memory_even_on_pause(tg, action):
+    tg.receive(message(11, text=consent_text(1000)))
+    tg.receive(message(13, text="Я люблю кофе."))
+    await flush(tg)
+    chat = tg.store.chats[200]
+    assert chat.rule.long_term and chat.history and chat.facts
+    tg.activate(False)
+    if action == "stop":
+        tg.receive(message(14, text="/stop"))
+        assert chat.rule.mode == "off"
+    elif action == "edit":
+        tg.receive({"edited_business_message": message(11, text="Нет")["business_message"]})
+    else:
+        tg.receive({"deleted_business_messages": {
+            "business_connection_id": "abc", "chat": {"type": "private", "id": 200}, "message_ids": [11],
+        }})
+    assert not chat.rule.long_term and not chat.rule.consent and chat.consent_message is None
+    assert chat.memory_limit == 0 and not chat.history and not chat.facts
+    tg.call.assert_awaited_once()

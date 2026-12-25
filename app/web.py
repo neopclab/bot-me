@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 import secrets
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -11,18 +12,21 @@ from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader
 from pydantic import BaseModel, Field
 
-from .commands import parse_command
 from .llm import Model, Problem, conversation
+from .memory import consent_request
+from .model_api import ModelAPI
+from .search import answer_from_search
 from .store import Store, Rule, Settings
 from .telegram import Telegram
 
 ROOT = Path(__file__).parent
+WATCH_INTERVAL = 10
 templates = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=True)
 NAV = [
-    ("settings", "Автоответы", "sliders"),
+    ("settings", "Настройки", "sliders"),
     ("chats", "Личные чаты", "chats"),
     ("write", "Написать", "pen"),
-    ("account", "Подключение", "link"),
+    ("account", "Telegram", "link"),
     ("log", "Журнал", "clock"),
 ]
 
@@ -35,17 +39,8 @@ class Toggle(BaseModel):
     on: bool
 
 
-class Line(BaseModel):
-    role: str = Field(pattern="^(user|assistant)$")
-    content: str = Field(max_length=1800)
-
-
 class Generation(BaseModel):
     text: str = Field(min_length=1, max_length=1600)
-    prompt: str = Field(min_length=1, max_length=1800)
-    history: list[Line] = Field(default_factory=list, max_length=12)
-    draft: bool = False
-    thinking: bool | None = None
     peer: int | None = None
 
 
@@ -56,10 +51,41 @@ class Send(BaseModel):
 
 def create_app():
     tasks = {}
+    port = 8765
+    cookie_name = "botme_panel"
+    model_lock = asyncio.Lock()
 
-    def prepare():
-        if not tasks.get("model") or tasks["model"].done():
-            tasks["model"] = asyncio.create_task(app.state.model.prepare())
+    def checking():
+        return app.state.model.checking or bool(tasks.get("model") and not tasks["model"].done())
+
+    def schedule_model(*, startup=False, manual=False):
+        if checking():
+            return False
+        model = app.state.model
+
+        async def run():
+            try:
+                if startup:
+                    await model.prepare()
+                else:
+                    await model.check(manual=manual)
+            except Exception:
+                # A provider error can include private input. Report only a generic status.
+                model._failed("Сбой проверки модели")
+
+        tasks["model"] = asyncio.create_task(run())
+        return True
+
+    async def watch():
+        while True:
+            await asyncio.sleep(WATCH_INTERVAL)
+            tg, model = app.state.tg, app.state.model
+            await tg.watch_poll()
+            now = time.monotonic()
+            if (tg.enabled and now >= model.next_probe and not model_lock.locked()
+                    and not model.lock.locked() and (not tg.pending or not model.ready)):
+                schedule_model()
+            app.state.last_watch = now
 
     async def housekeeping():
         while True:
@@ -69,18 +95,23 @@ def create_app():
     @asynccontextmanager
     async def lifespan(app):
         keys = Path(os.getenv("KEY_DIR", ".local/keys"))
-        db = Store(Path(os.getenv("DATA_DIR", ".local/data")), keys)
+        directory = Path(os.getenv("DATA_DIR", ".local/data"))
+        db = Store(directory, keys)
         panel = keys / "panel.key"
         if not panel.exists():
             panel.write_text(secrets.token_urlsafe(32), encoding="ascii")
             os.chmod(panel, 0o600)
         app.state.key = panel.read_text(encoding="ascii").strip()
-        model = Model(os.getenv("OLLAMA_URL", "http://127.0.0.1:11434"),
-                      os.getenv("MODEL", "qwen3.5:9b"))
+        app.state.api = ModelAPI.load(db)
+        model = app.state.api.client()
         tg = Telegram(db, model)
         app.state.db, app.state.model, app.state.tg = db, model, tg
-        prepare()
+        model.notify = tg.log
+        schedule_model(startup=True)
         tg.start()
+        app.state.last_watch = time.monotonic()
+        tasks["watch"] = asyncio.create_task(watch())
+        tasks["search"] = asyncio.create_task(tg.search.monitor())
         tasks["cleanup"] = asyncio.create_task(housekeeping())
         try:
             yield
@@ -89,7 +120,7 @@ def create_app():
                 task.cancel()
             await asyncio.gather(*tasks.values(), return_exceptions=True)
             await tg.close()
-            await model.http.aclose()
+            await app.state.model.http.aclose()
             db.db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -99,13 +130,13 @@ def create_app():
     async def guard(request: Request, call_next):
         host = request.headers.get("host", "")
         path = request.url.path
-        if host not in ("127.0.0.1:8765", "localhost:8765"):
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             return JSONResponse({"error": "Недоступный адрес"}, 403)
         if request.method != "GET" and (request.headers.get("origin") != "http://" + host
                                         or request.headers.get("x-bot-me") != "1"):
             return JSONResponse({"error": "Откройте локальную панель заново"}, 403)
         if path.startswith("/api/") and path != "/api/login":
-            cookie = request.cookies.get("botme_panel", "")
+            cookie = request.cookies.get(cookie_name, "")
             if not secrets.compare_digest(cookie.encode(), app.state.key.encode()):
                 return JSONResponse({"error": "Откройте панель через Start.cmd"}, 401)
         response = await call_next(request)
@@ -126,7 +157,10 @@ def create_app():
 
     @app.get("/health")
     async def health():
-        return {"ok": True}
+        # External failures are handled in-process. Restart a stuck worker only.
+        ok = (not tasks["watch"].done() and time.monotonic() - app.state.last_watch < 45
+              and app.state.tg.poll_healthy)
+        return JSONResponse({"ok": ok}, status_code=200 if ok else 503)
 
     @app.get("/", response_class=HTMLResponse)
     async def index():
@@ -137,13 +171,13 @@ def create_app():
         if not secrets.compare_digest(token.value.encode(), app.state.key.encode()):
             raise Problem("Неверный ключ панели")
         r = JSONResponse({"ok": True})
-        r.set_cookie("botme_panel", app.state.key, httponly=True, samesite="strict", path="/api")
+        r.set_cookie(cookie_name, app.state.key, httponly=True, samesite="strict", path="/api")
         return r
 
     @app.post("/api/lock")
     async def lock():
         r = JSONResponse({"ok": True})
-        r.delete_cookie("botme_panel", path="/api")
+        r.delete_cookie(cookie_name, path="/api")
         return r
 
     def chat_of(peer):
@@ -158,20 +192,74 @@ def create_app():
         account = tg.account
         chats = [dict(peer=c.peer, name=c.name, username=c.username, last=c.last, seen=c.seen,
                       can_send=tg.can_send(c),
-                      mode=db.mode(c), rule=c.rule, memory_limit=c.memory_limit, count=len(c.history))
+                      auto_reply=tg.enabled and tg.connected and db.mode(c) != "off",
+                      command_block=tg.command_block(c),
+                      mode=db.mode(c), rule=c.rule, memory_limit=c.memory_limit,
+                      count=len(c.history), fact_count=len(c.facts),
+                      consent_request=consent_request(c.memory_limit) if c.memory_limit else "")
                  for c in sorted(db.chats.values(), key=lambda x: -x.last)]
+        next_check = None
+        if tg.enabled and not checking():
+            next_check = int(time.time() + max(0, model.next_probe - time.monotonic()))
         return dict(settings=db.settings, model=model.name, status=model.status, ready=model.ready,
+                    search=tg.search.public(),
+                    health=dict(polling=tg.poll_healthy, model_checked=model.checked_at,
+                                model_checking=checking(), next_check=next_check),
+                    backend=model.backend, model_api=app.state.api.public(),
                     enabled=tg.enabled, connected=tg.connected, online=tg.online, owner=bool(account.get("owner")),
                     bot=account.get("username"), nonce=account.get("nonce"), chats=chats, log=list(tg.events))
 
     @app.post("/api/retry")
     async def retry():
-        prepare()
+        async with model_lock:
+            schedule_model(startup=True)
         return {"ok": True}
+
+    @app.post("/api/check")
+    async def check():
+        if model_lock.locked():
+            return {"started": False}
+        return {"started": schedule_model(manual=True)}
+
+    @app.post("/api/model/list")
+    async def list_models(data: ModelAPI):
+        config = data.with_saved_key(app.state.api)
+        return {"models": await config.list_models()}
+
+    @app.post("/api/model")
+    async def connect_model(data: ModelAPI):
+        if not data.model:
+            raise Problem("Выбери модель из списка.")
+        async with model_lock:
+            config = data.with_saved_key(app.state.api)
+            candidate = config.client()
+            previous = app.state.model
+            try:
+                if isinstance(candidate, Model):
+                    await candidate.prepare(allow_pull=False)
+                else:
+                    await candidate.prepare()
+                if not candidate.ready:
+                    raise Problem(candidate.status)
+                config.save(app.state.db)
+                app.state.tg.cancel()
+                app.state.api = config
+                candidate.notify = app.state.tg.log
+                app.state.model = app.state.tg.model = candidate
+                app.state.tg.log(f"Модель подключена · {candidate.backend}")
+            finally:
+                if app.state.model is not candidate:
+                    await candidate.http.aclose()
+            tasks["model"].cancel()
+            await asyncio.gather(tasks["model"], return_exceptions=True)
+            await previous.http.aclose()
+        return config.public()
 
     @app.post("/api/config")
     async def config(settings: Settings):
         db, tg = app.state.db, app.state.tg
+        if "web_search" not in settings.model_fields_set:
+            settings.web_search = db.settings.web_search
         tg.cancel()
         db.configure(settings)
         return {"ok": True}
@@ -197,8 +285,27 @@ def create_app():
     @app.post("/api/chats/{peer}/rule")
     async def rule(peer: int, data: Rule):
         chat = chat_of(peer)
+        if data.mode == "inherit" and data.long_term and (
+            chat.rule.mode != "inherit" or data.memory != chat.automatic_memory
+        ):
+            raise Problem("Лимит памяти изменился. Открой чат заново.")
         app.state.tg.cancel(peer)
         chat.rule = data
+        app.state.db.save(chat)
+        return {"ok": True}
+
+    @app.get("/api/chats/{peer}/facts")
+    async def list_facts(peer: int):
+        chat = chat_of(peer)
+        app.state.db.prune(chat)
+        return {"facts": [fact.public() for fact in reversed(chat.facts)]}
+
+    @app.post("/api/chats/{peer}/facts/{fact_id}/delete")
+    async def delete_fact(peer: int, fact_id: str):
+        chat = chat_of(peer)
+        if not chat.forget_fact(fact_id):
+            raise Problem("Заметка уже удалена или недоступна.")
+        app.state.tg.cancel(peer)
         app.state.db.save(chat)
         return {"ok": True}
 
@@ -206,7 +313,7 @@ def create_app():
     async def clear(peer: int):
         chat = chat_of(peer)
         app.state.tg.cancel(peer)
-        chat.history.clear()
+        chat.clear_memory()
         app.state.db.save(chat)
         return {"ok": True}
 
@@ -220,16 +327,18 @@ def create_app():
 
     @app.post("/api/generate")
     async def generate(data: Generation):
-        personal = chat_of(data.peer).rule.prompt if data.peer else ""
-        history = [m.model_dump() for m in data.history]
-        command = None if data.draft else parse_command(data.text)
-        thinking = app.state.db.settings.thinking if data.thinking is None else data.thinking
-        if command:
-            messages = command.messages(data.prompt, personal, history)
-            answer = await command.generate(app.state.model, messages, thinking=thinking)
-        else:
-            messages = conversation(data.prompt, personal, history, data.text, draft=data.draft)
-            answer = await app.state.model.generate(messages, thinking=thinking, draft=data.draft)
+        chat = chat_of(data.peer) if data.peer else None
+        if chat:
+            app.state.db.prune(chat)
+        settings = app.state.db.settings
+        if settings.web_search:
+            brief = await app.state.tg.search.lookup(data.text)
+            if brief:
+                answer = await answer_from_search(app.state.model, brief, settings.thinking)
+                return {"text": answer}
+        messages = conversation(settings.prompt, chat.rule.prompt if chat else "", [], data.text,
+                                draft=True, facts=chat.facts if chat else ())
+        answer = await app.state.model.generate(messages, thinking=settings.thinking, draft=True)
         return {"text": answer}
 
     return app

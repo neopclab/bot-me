@@ -1,5 +1,34 @@
 name: bot-me
 services:
+  searxng:
+    image: searxng/searxng@sha256:2b47da01dfc34514f5ccd2f1e20e0577393ab357647e1aeeef3154b8b34275e7
+    restart: unless-stopped
+    user: "977:977"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export SEARXNG_SECRET="$$(head -c 36 /dev/urandom | base64)"
+        exec /usr/local/searxng/entrypoint.sh
+    environment:
+      GRANIAN_WORKERS: "1"
+      GRANIAN_ACCESS_LOG: "false"
+    volumes:
+      - ./searxng.yml:/etc/searxng/settings.yml:ro
+    tmpfs:
+      - /tmp
+      - /var/cache/searxng:uid=977,gid=977,mode=0700
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "none"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 20s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
   ollama:
     image: ollama/ollama:latest
     gpus: all
@@ -22,10 +51,16 @@ services:
     build: .
     restart: unless-stopped
     depends_on:
+      searxng:
+        condition: service_started
       ollama:
         condition: service_healthy
     environment:
+      BOT_ME_DOCKER: "1"
+      BOT_ME_SEARXNG: "1"
       OLLAMA_URL: http://ollama:11434
+      JAN_URL: ${JAN_URL:-}
+      JAN_MODEL: ${JAN_MODEL:-}
       MODEL: ${MODEL:-qwen3.5:9b}
       DATA_DIR: /data
       KEY_DIR: /keys
@@ -41,11 +76,11 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health')"]
+      test: ["CMD", "python", "-m", "app.healthcheck"]
       interval: 10s
       timeout: 4s
       retries: 6
-      start_period: 4s
+      start_period: 30s
 volumes:
   models:
   settings:

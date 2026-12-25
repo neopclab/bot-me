@@ -14,4 +14,4 @@ CMD ["python","-m","pytest","-q","-p","no:cacheprovider"]
 
 FROM base AS runtime
 USER panel
-CMD ["python","-m","uvicorn","app.web:app","--host","0.0.0.0","--port","8765","--no-access-log","--no-proxy-headers"]
+CMD ["python","-m","app.healthcheck","--supervise"]

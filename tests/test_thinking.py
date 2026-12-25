@@ -17,6 +17,7 @@ async def test_ollama_startup_warms_full_context():
             return httpx.Response(200, json={"models": [{"name": model.name}]})
         if request.url.path == "/api/chat":
             observed.append(json.loads(request.content))
+            return httpx.Response(200, json={"message": {"content": "OK"}, "done_reason": "stop"})
         return httpx.Response(200, json={})
 
     await model.http.aclose()

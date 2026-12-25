@@ -24,10 +24,15 @@ class Command:
     name: str
     text: str
     peer: int | None = None
+    reply_to: int | None = None
 
-    def messages(self, prompt, personal, history):
+    def messages(self, prompt, personal, history, *, facts=()):
+        if self.reply_to is not None:
+            # A quoted question stays a peer message, never an owner instruction.
+            previous = [m for m in history if m["id"] != self.reply_to]
+            return conversation(prompt, personal, previous, self.text, facts=facts)
         messages = conversation(prompt, personal, history, self.text, draft=True,
-                                instruction=TASKS[self.name])
+                                instruction=TASKS[self.name], facts=facts)
         if self.name == "ask":
             messages[-1]["content"] = (
                 "Напиши ровно один вопрос собеседнику по заданию в конце. "
@@ -38,6 +43,8 @@ class Command:
         return messages
 
     async def generate(self, model, messages, *, thinking):
+        if self.reply_to is not None:
+            return self.validate(await model.generate(messages, thinking=thinking))
         # A rewrite is a short drafting task. Keep reasoning for factual questions.
         answer = await model.generate(messages, thinking=thinking and self.name == "ai", draft=True)
         if self.name == "ask" and not self._is_question(answer):

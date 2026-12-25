@@ -16,7 +16,7 @@
 {% macro icon(n) %}<svg class="icon" aria-hidden="true"><use href="#icon-{{n}}"/></svg>{% endmacro %}
 {% macro brand() %}<div class="brand"><span class="logo">{{icon('send')}}</span>Bot Me</div>{% endmacro %}
 {% macro memory_options() %}
-{% for limit,title in [(0,'Без памяти'), (6,'6 реплик'), (12,'12 реплик'), (24,'24 реплики'), (100,'100 реплик')] %}<option value="{{limit}}">{{title}}</option>{% endfor %}
+{% for limit,title in [(0,'Без памяти'), (6,'6 реплик'), (12,'12 реплик'), (24,'24 реплики'), (100,'100 реплик'), (500,'500 реплик'), (1000,'1 000 реплик')] %}<option value="{{limit}}">{{title}}</option>{% endfor %}
 {% endmacro %}
 {% macro toggle(id, symbol, title, detail) %}
 <label class="choice" for="{{id}}">{{icon(symbol)}}<span><b>{{title}}</b><small>{{detail}}</small></span><input id="{{id}}" type="checkbox" role="switch"></label>
@@ -39,9 +39,10 @@
 </div>
 </aside>
 <main>
-<header><div><h1 id="heading"></h1><button class="connection link" data-open="account"><i id="telegram-dot"></i><span id="telegram-status">Telegram</span></button></div>
+<header><div><h1 id="heading"></h1><button class="connection link" data-open="account"><i id="telegram-dot"></i><span id="telegram-status">Telegram</span></button>
+</div>
 <button id="active" role="switch" aria-checked="false" aria-label="Автоответы"><span id="active-label">На паузе</span><span class="switch"></span></button></header>
-<div class="banner" id="connect-banner"><div class="plane">{{icon('send')}}</div><div><b id="connect-title">Подключите профиль Telegram</b><p>Пока можно настроить стиль и проверить ответы локально.</p></div><button data-open="account">Подключить</button></div>
+<div class="banner" id="connect-banner"><div class="plane">{{icon('send')}}</div><div><b id="connect-title">Подключите профиль Telegram</b><p>Здесь можно подключить модель и настроить правила ответов.</p></div><button data-open="account">Подключить</button></div>
 {% include "settings.html" %}
 <section id="account" hidden>
 <div class="card stack narrow">
@@ -52,7 +53,7 @@
 <div class="step"><b>2</b><div><h3>Подтвердите владельца</h3><p id="owner-info">Откройте одноразовую ссылку под своим аккаунтом и нажмите «Запустить». Не пересылайте ссылку.</p><a id="verify" class="button primary" target="_blank" rel="noreferrer" hidden>Подтвердить в Telegram</a></div></div>
 <div class="step"><b>3</b><div><h3>Разрешите ответы</h3><p>В Telegram откройте «Настройки → Автоматизация чатов». Подключите бота, разрешите ответы и выберите чаты. Автоответы включатся по сохранённым правилам. Ручная пауза сохраняется после перезапуска. Если подключили профиль до шага 2, переподключите его.</p><p id="connected"></p></div></div>
 <p>Токен и настройки зашифрованы на этом компьютере. <a href="https://telegram.org/tos/bot-developers" target="_blank" rel="noreferrer">Условия Telegram</a></p>
-<button id="detach" class="danger" hidden>Отключить и удалить локальные данные бота</button>
+<button id="detach" class="danger" hidden>Отключить Telegram и удалить данные чатов</button>
 </div>
 </section>
 <section id="chats" hidden>
@@ -60,22 +61,59 @@
 <div id="chat-grid" class="grid">
 <div class="card stack"><input id="search" type="search" aria-label="Поиск" placeholder="Поиск по имени или @username"><div id="list"></div></div>
 <form id="rule" class="card stack">
-<div><h2 id="contact"></h2><p id="last"></p></div>
+<div><h2 id="contact"></h2><p id="last"></p>
+  <p class="help" role="status"><i id="auto-reply-dot" aria-hidden="true"></i><span id="auto-reply-info"></span></p>
+</div>
 <label>Автоответы<select id="mode"><option value="inherit">По общему правилу</option><option value="off">Никогда не отвечать</option><option value="ai">Qwen</option><option value="template">Шаблон</option></select></label>
 <label>Дополнение к общему промпту<textarea id="personal" maxlength="900" rows="4" placeholder="Например, общайся по-дружески, без эмодзи"></textarea></label>
 <div id="memory-controls" class="stack">
-<label>Сколько реплик помнить<select id="memory">{{memory_options()}}</select></label>
-<p>Считаются реплики обеих сторон за последние 7 дней. Из длинных диалогов Qwen получает свежие и подходящие по теме сообщения. Команда /stop отключает ответы и очищает память.</p>
-<label class="check" id="consent-row" hidden><input type="checkbox" id="consent">Собеседник согласился на сохранение выбранного количества реплик.</label>
-<p id="consent-help">Qwen отвечает сразу, используя только текущее сообщение. Переписка не сохраняется.</p>
-<p id="automatic-memory" hidden>Лимит задан при появлении чата. Чтобы удалить историю и отключить её хранение, выберите «Без памяти» и сохраните правило.</p>
+  <div>
+    <label>Сколько реплик помнить<select id="memory">{{memory_options()}}</select></label>
+    <p class="help" id="history-help">Учитываются обе стороны за последние 7 дней. Qwen получает свежие сообщения и подходящие по теме фрагменты.</p>
+    <p class="help" id="consent-help">Qwen видит только текущее сообщение. История и заметки отключены.</p>
+    <p class="help" id="automatic-memory" hidden>Лимит задан при появлении чата. Изменение памяти создаст отдельное правило для Qwen.</p>
+  </div>
+  <div id="long-term-row">
+    {{toggle("long_term","cards","Долговременная память","До 64 заметок на срок до 180 дней")}}
+    <div id="notes-options">
+      <label class="check"><input type="checkbox" id="auto_consent">Распознавать согласие автоматически</label>
+      <p class="help" id="notes-status" role="status"></p>
+      <div id="request-tools">
+        <button class="link" id="copy-request" type="button">{{icon("copy")}} Скопировать вопрос</button>
+        <p class="help">Если собеседник ответит «Да» через «Ответить» на этот вопрос, заметки включатся сами. Бот вопрос не отправляет.</p>
+      </div>
+    </div>
+  </div>
+  <details id="consent-row" hidden>
+    <summary>{{icon('tick')}} <span id="consent-label">Подтвердить вручную</span> {{icon('chevron')}}</summary>
+    <label class="check"><input type="checkbox" id="consent">
+      <span>Собеседник согласился на сохранение выбранного количества реплик до 7 дней<span id="fact-consent"> и заметок до 180 дней</span>.</span>
+    </label>
+  </details>
+  <p class="help">Команда /stop отключает ответы и стирает историю и заметки чата.</p>
 </div>
-<button class="primary">Сохранить правило</button><button id="clear" type="button">Очистить память</button><button id="write-peer" type="button">Написать сообщение</button>
+<button class="primary">Сохранить правило</button>
+<div class="row" id="memory-summary">
+  <span id="memory-count"></span>
+  <button id="open-facts" type="button" class="link" aria-haspopup="dialog" hidden>Заметки {{icon("chevron")}}</button>
+  <button id="clear" class="link" type="button">Очистить память</button>
+</div>
+<button id="write-peer" type="button">Написать сообщение</button>
 <div class="stack private-command"><h3>Вызов через личку бота</h3>
-<p id="command-info"></p>
+<p id="command-info" role="status"></p>
 <div class="inline"><button type="button" id="copy-ask">{{icon("copy")}} /ask</button><button type="button" id="copy-ai">{{icon("copy")}} /ai</button><a id="bot-chat" class="button" target="_blank" rel="noreferrer">Открыть бота</a></div></div>
 </form></div>
 </section>
+<dialog id="facts" aria-labelledby="facts-title" aria-describedby="facts-peer">
+  <div class="stack">
+    <div class="row"><div><h2 id="facts-title">Заметки чата</h2><p id="facts-peer"></p></div>
+      <button class="square" id="close-facts" aria-label="Закрыть">{{icon("close")}}</button>
+    </div>
+    <p>Заметки хранятся до 180 дней. Кнопка «Забыть» удаляет заметку и исходную реплику из памяти бота. В Telegram переписка останется.</p>
+    <p id="facts-status" role="status" hidden></p>
+    <ul id="fact-list"></ul>
+  </div>
+</dialog>
 <section id="write" hidden>
 <div class="card narrow stack"><div class="title">{{icon('pen')}}<h2>Новое сообщение</h2></div>
 <label>Получатель<select id="recipient"></select></label><input id="username" aria-label="Имя пользователя" placeholder="@username для открытия чата">
@@ -84,7 +122,25 @@
 <p id="window"></p>
 <div class="inline"><button id="copy">Скопировать</button><button id="open-chat">Открыть чат</button><button id="send" class="primary">{{icon('send')}} Отправить</button></div></div>
 </section>
-<section id="log" hidden><div class="card narrow stack"><h2>События текущего запуска</h2><p>Без имён, текстов сообщений и токенов. Журнал очищается при перезапуске.</p><div id="events"></div></div></section>
+<section id="log" class="narrow stack" hidden>
+  <div class="card stack" id="health" hidden>
+    <div class="row">
+      <div class="title">{{icon('bolt')}}<h2>Автопроверка</h2></div>
+      <button id="check-now" type="button" aria-describedby="check-info">{{icon('reset')}}<span>Проверить сейчас</span></button>
+    </div>
+    <dl class="health-signals" aria-live="polite">
+      <div><dt>Telegram</dt><dd id="health-telegram"></dd></div>
+      <div><dt>Модель</dt><dd id="health-model"></dd></div>
+      <div><dt>Автоответы</dt><dd id="health-replies"></dd></div>
+    </dl>
+    <div class="health-times">
+      <p>Последний ответ модели <span id="model-checked"></span></p>
+      <p>Следующая проверка <span id="next-check"></span></p>
+    </div>
+    <p id="check-info">Проверка модели проходит локально, без отправки сообщений в Telegram.</p>
+  </div>
+  <div class="card stack"><h2>События текущего запуска</h2><p>Без имён, текстов сообщений и токенов. Журнал очищается при перезапуске.</p><div id="events"></div></div>
+</section>
 </main></div>
 <div id="toast" role="status" hidden></div>
 </body></html>

@@ -131,6 +131,79 @@ async def test_command_respects_restrictions(bot, reason):
     await flush(bot)
     bot.model.generate.assert_not_called()
     bot.call.assert_not_called()
+    expected = {"expired": "24 часа", "off": "отключены", "template": "шаблон",
+                "pause": "на паузе", "disabled": "выключены",
+                "revoked": "право отвечать", "stop": "отключены"}
+    assert expected[reason] in bot.events[0]["message"]
+    assert "#20" not in str(bot.events) and "уточни время" not in str(bot.events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age,part", [(124, "две минуты"), (-60, "часы"), (20, "до включения")])
+async def test_command_age_diagnostics(bot, age, part):
+    bot.receive(event("/ai Тестовая строка", date=int(time.time()) - age))
+    assert not bot.pending and part in bot.events[0]["message"]
+    assert "Тестовая строка" not in str(bot.events)
+
+
+@pytest.mark.asyncio
+async def test_expired_chat_reopens_on_incoming_and_allows_ai(bot):
+    chat = bot.store.chats[20]
+    chat.last -= 86400
+    bot.receive(event("/ai Тест"))
+    assert "24 часа" in bot.events[0]["message"] and not bot.pending
+    bot.receive(event("Ты тут?", message_id=3, **{"from": {"id": 20}}))
+    await flush(bot)
+    bot.call.assert_awaited_once()
+    assert not chat.rule.consent and not bot.command_block(chat)
+    bot.receive(event("/ai Сколько минут в часе?", message_id=4))
+    await flush(bot)
+    assert bot.call.await_count == 2 and bot.events[0]["message"] == "Ответ по команде отправлен"
+
+
+@pytest.mark.asyncio
+async def test_ai_as_reply_replaces_pending_and_keeps_question_untrusted(bot):
+    bot.store.settings.delay = 45
+    incoming = event("Сколько минут в часе?", **{"from": {"id": 20}})
+    bot.receive(incoming)
+    bot.receive(event("/ai", message_id=3, reply_to_message=incoming["business_message"]))
+    await flush(bot)
+    bot.call.assert_awaited_once()
+    args = bot.model.generate.call_args
+    assert not args.kwargs.get("draft")
+    assert args.args[0][-1] == {"role": "user", "content": "Сколько минут в часе?"}
+    assert str(args.args[0]).count("Сколько минут в часе?") == 1
+    assert "/ai" not in str(bot.store.chats[20].history)
+    assert "Сколько минут" not in str(bot.events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [{"chat": {"id": 30}}, {"from": {"id": 10}}, {"message_id": 99},
+                                 {"date": 1}, {"forward_origin": {"type": "user"}},
+                                 {"business_connection_id": "wrong"}, {"has_protected_content": True},
+                                 {"text": "/stop"}, {"via_bot": {"id": 10}}])
+async def test_ai_as_reply_rejects_unrelated_or_protected_message(bot, bad):
+    chat = bot.store.chats[20]
+    reply = {"chat": {"id": 20}, "from": {"id": 20}, "text": "Вопрос",
+             "date": chat.last, "message_id": chat.seen, **bad}
+    bot.receive(event("/ai", reply_to_message=reply))
+    assert not bot.pending
+    bot.model.generate.assert_not_called()
+    assert "Добавь задание" in bot.events[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_command_does_not_cancel_ordinary_reply(bot):
+    bot.receive(event("Как дела?", **{"from": {"id": 20}}))
+    bot.receive(event("/ai", message_id=3))
+    assert "Добавь задание" in bot.events[0]["message"]
+    await flush(bot)
+    bot.call.assert_awaited_once()
+    bot.receive(event("/ai вопрос", private=True))
+    assert "номер чата" in bot.events[0]["message"]
+    bot.receive(event("/ai вопрос", chat={"id": 999, "type": "private"}))
+    assert "не получил входящее" in bot.events[0]["message"]
+    assert 999 not in bot.store.chats
 
 
 @pytest.mark.asyncio
